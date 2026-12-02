@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 
 namespace SwitcherCore;
 
@@ -48,7 +49,11 @@ public sealed class BackupProgress
 
 public sealed class BackupManifest
 {
+    /// <summary>1 = plain zip, 2 = files AES-256 encrypted (older app versions refuse it instead of failing per file).</summary>
     public int Format { get; set; } = 1;
+    /// <summary>Every file is AES-256 encrypted; this manifest itself is not, so a backup can be inspected before restoring.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Encrypted { get; set; }
     public string? AppVersion { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public string? Machine { get; set; }
@@ -79,6 +84,9 @@ public sealed class BackupResult
     public long ZipBytes { get; set; }
     public List<string> Skipped { get; } = new();
 }
+
+/// <summary>An encrypted backup was opened without its password, or with a wrong one. Nothing was written.</summary>
+public sealed class BackupPasswordException(string message) : Exception(message);
 
 public enum RestoreMode
 {
@@ -172,7 +180,7 @@ public static class BackupService
         {
             Id = "secrets",
             Title = "Sign-in tokens",
-            Description = "Claude Code login (.credentials.json) and Desktop device keys. Keeps the CLI signed in, but anyone with the backup file can use them.",
+            Description = "Claude Code login (.credentials.json) and Desktop device keys. Keeps the CLI signed in, but anyone with the backup file can use them unless it has a password.",
             RootTemplate = @"{USERPROFILE}",
             OnlyFiles = new[]
             {
@@ -191,6 +199,23 @@ public static class BackupService
     public static string Expand(string template) => template
         .Replace("{APPDATA}", Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData))
         .Replace("{USERPROFILE}", Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+
+    // ------------------------------------------------------------------ password
+
+    public const int MinPasswordLength = 8;
+
+    /// <summary>Why a backup password can't be used, or null when it's fine.</summary>
+    public static string? PasswordProblem(string password)
+    {
+        if (password.Length < MinPasswordLength) return $"Use at least {MinPasswordLength} characters.";
+        // Zip tools don't encode other characters the same way, so 7-Zip would reject the right password.
+        if (password.Any(c => c < ' ' || c > '~'))
+            return "Use only English letters, digits and symbols. Other characters are encoded differently by other zip tools, so 7-Zip could reject the right password.";
+        return null;
+    }
+
+    /// <summary>True when <paramref name="password"/> opens this backup (always true for a backup without a password).</summary>
+    public static bool CheckPassword(string zipPath, string password) => BackupReader.PasswordOpens(zipPath, password);
 
     // ------------------------------------------------------------------ scan
 
@@ -244,9 +269,15 @@ public static class BackupService
 
     // ------------------------------------------------------------------ create
 
+    /// <summary>
+    /// Writes the scanned files into one zip. With a <paramref name="password"/>, every file is AES-256 encrypted
+    /// (the manifest is not); without one the zip is plain.
+    /// </summary>
     public static BackupResult Create(string zipPath, IReadOnlyList<ItemScan> scans, string? appVersion,
-                                      IProgress<BackupProgress>? progress = null, CancellationToken ct = default)
+                                      IProgress<BackupProgress>? progress = null, CancellationToken ct = default,
+                                      string? password = null)
     {
+        if (password != null && PasswordProblem(password) is { } problem) throw new ArgumentException(problem, nameof(password));
         var result = new BackupResult { ZipPath = zipPath };
         long total = scans.Sum(s => s.Bytes);
         int totalFiles = scans.Sum(s => s.Files.Count);
@@ -255,6 +286,8 @@ public static class BackupService
 
         var manifest = new BackupManifest
         {
+            Format = password != null ? 2 : 1,
+            Encrypted = password != null,
             AppVersion = appVersion,
             CreatedAt = DateTimeOffset.Now,
             Machine = Environment.MachineName,
@@ -268,7 +301,7 @@ public static class BackupService
         try
         {
             using (var fs = new FileStream(partial, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 1 << 20))
-            using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+            using (var zip = BackupWriter.Create(fs, password))
             {
                 var buffer = new byte[1 << 20];
                 foreach (var scan in scans)
@@ -291,9 +324,9 @@ public static class BackupService
                             // instead of leaving an empty entry behind.
                             int n = src.Read(buffer, 0, buffer.Length);
                             entryName = EntryName(scan.Item.Id, f.Relative);
-                            var entry = zip.CreateEntry(entryName, CompressionLevel.Fastest);
-                            try { entry.LastWriteTime = File.GetLastWriteTime(f.FullPath); } catch { }
-                            using var dst = entry.Open();
+                            DateTime? lastWrite = null;
+                            try { lastWrite = File.GetLastWriteTime(f.FullPath); } catch { }
+                            using var dst = zip.BeginFile(entryName, lastWrite);
                             long written = 0;
                             while (n > 0)
                             {
@@ -327,8 +360,7 @@ public static class BackupService
                     result.Bytes += bytes;
                 }
 
-                var m = zip.CreateEntry(ManifestName, CompressionLevel.Optimal);
-                using (var w = new StreamWriter(m.Open()))
+                using (var w = new StreamWriter(zip.BeginManifest(ManifestName)))
                     w.Write(JsonSerializer.Serialize(manifest, Json));
             }
             File.Move(partial, zipPath, overwrite: true);
@@ -355,35 +387,44 @@ public static class BackupService
         using var r = new StreamReader(entry.Open());
         var m = JsonSerializer.Deserialize<BackupManifest>(r.ReadToEnd(), Json)
                 ?? throw new InvalidDataException("The backup manifest is empty.");
-        if (m.Format > 1) throw new InvalidDataException($"This backup was made by a newer version (format {m.Format}). Update the app first.");
+        if (m.Format > 2) throw new InvalidDataException($"This backup was made by a newer version (format {m.Format}). Update the app first.");
         return m;
     }
 
     /// <summary>
     /// Writes the chosen items back to this user's folders. Every file it replaces is first copied to
     /// <paramref name="safetyRoot"/>. <paramref name="rootOverride"/> lets tests restore into a sandbox.
+    /// An encrypted backup needs its <paramref name="password"/>; a missing or wrong one throws
+    /// <see cref="BackupPasswordException"/> before anything is written.
     /// </summary>
     public static RestoreResult Restore(string zipPath, ISet<string> itemIds, RestoreMode mode, string safetyRoot,
                                         IProgress<BackupProgress>? progress = null, CancellationToken ct = default,
-                                        Func<ManifestItem, string>? rootOverride = null)
+                                        Func<ManifestItem, string>? rootOverride = null, string? password = null)
     {
         var result = new RestoreResult();
         var manifest = ReadManifest(zipPath);
+        if (manifest.Encrypted)
+        {
+            if (string.IsNullOrEmpty(password))
+                throw new BackupPasswordException("This backup is password-protected. Enter its password to restore it.");
+            if (!CheckPassword(zipPath, password))
+                throw new BackupPasswordException("Wrong password for this backup.");
+        }
         var safetyDir = Path.Combine(safetyRoot, "restore-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
         bool safetyUsed = false;
 
-        using var zip = ZipFile.OpenRead(zipPath);
+        using var zip = new BackupReader(zipPath, manifest.Encrypted ? password : null);
         var chosen = manifest.Items.Where(i => itemIds.Contains(i.Id)).ToList();
-        var work = new List<(ManifestItem item, ZipArchiveEntry entry, string rel)>();
+        var work = new List<(ManifestItem item, StoredFile entry, string rel)>();
         var broken = new HashSet<string>(manifest.BrokenEntries ?? new(), StringComparer.Ordinal);
-        foreach (var entry in zip.Entries)
+        foreach (var entry in zip.Files)
         {
-            if (entry.FullName.EndsWith('/') || entry.FullName == ManifestName || broken.Contains(entry.FullName)) continue;
-            var slash = entry.FullName.IndexOf('/');
+            if (entry.Name.EndsWith('/') || entry.Name == ManifestName || broken.Contains(entry.Name)) continue;
+            var slash = entry.Name.IndexOf('/');
             if (slash <= 0) continue;
-            var item = chosen.FirstOrDefault(i => i.Id == entry.FullName[..slash]);
+            var item = chosen.FirstOrDefault(i => i.Id == entry.Name[..slash]);
             if (item == null) continue;
-            work.Add((item, entry, entry.FullName[(slash + 1)..].Replace('/', Path.DirectorySeparatorChar)));
+            work.Add((item, entry, entry.Name[(slash + 1)..].Replace('/', Path.DirectorySeparatorChar)));
         }
 
         long total = work.Sum(w => w.entry.Length);
@@ -400,6 +441,7 @@ public static class BackupService
                 Current = item.Id + "\\" + rel,
             });
 
+            string? tmp = null;
             try
             {
                 var root = Path.GetFullPath(rootOverride?.Invoke(item) ?? Expand(item.RootTemplate));
@@ -407,7 +449,7 @@ public static class BackupService
                 // Never write outside the item's folder (a crafted zip could try "..\..").
                 if (Path.IsPathRooted(rel) || !dest.StartsWith(root.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
                 {
-                    result.Errors.Add($"{entry.FullName}: path leaves the target folder, skipped.");
+                    result.Errors.Add($"{entry.Name}: path leaves the target folder, skipped.");
                     continue;
                 }
 
@@ -417,7 +459,7 @@ public static class BackupService
                     if (mode == RestoreMode.OnlyMissing) { result.KeptExisting++; continue; }
                     var fi = new FileInfo(dest);
                     if (fi.Length == entry.Length &&
-                        Math.Abs((fi.LastWriteTime - entry.LastWriteTime.DateTime).TotalSeconds) < 2.5)
+                        Math.Abs((fi.LastWriteTime - entry.LastWriteTime).TotalSeconds) < 2.5)
                     {
                         result.Unchanged++;
                         continue;
@@ -432,7 +474,7 @@ public static class BackupService
                 }
 
                 Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                var tmp = dest + ".cas-tmp";
+                tmp = dest + ".cas-tmp";
                 using (var src = entry.Open())
                 using (var dst = File.Create(tmp))
                 {
@@ -449,7 +491,7 @@ public static class BackupService
                 if (exists && item.Id == "desktop-data" && rel.Equals("config.json", StringComparison.OrdinalIgnoreCase))
                     KeepCurrentOauthKeys(tmp, dest);
 
-                try { File.SetLastWriteTime(tmp, entry.LastWriteTime.DateTime); } catch { }
+                try { File.SetLastWriteTime(tmp, entry.LastWriteTime); } catch { }
                 File.Move(tmp, dest, overwrite: true);
                 if (exists) result.Replaced++; else result.Written++;
             }
@@ -460,6 +502,9 @@ public static class BackupService
             }
             finally
             {
+                // A damaged entry (an encrypted one is only authenticated at its end) or a cancel leaves the
+                // temp file half written; the real file was never touched.
+                if (tmp != null) try { File.Delete(tmp); } catch { }
                 done += entry.Length;
                 doneFiles++;
             }

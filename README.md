@@ -64,9 +64,23 @@ If Claude Desktop is running, restart it to see the new sessions.
 | Claude Code config | `~/.claude.json`: per-project settings, MCP servers, trusted folders |
 | Claude Desktop settings & extras | the rest of `%APPDATA%\Claude` (config, MCP config, worktree list, notes, presets, agent sessions). Caches, browser storage and app binaries are left out |
 | This app's settings | the emails and labels this app has learned |
-| Sign-in tokens (off by default) | `~/.claude/.credentials.json` and Desktop device keys. Anyone with the zip can use them |
+| Sign-in tokens (off by default) | `~/.claude/.credentials.json` and Desktop device keys. Anyone with the zip can use them, unless it has a password |
 
 Your project folders (the code itself) are not included.
+
+### Password
+
+Turn on **Protect with a password** to encrypt every file in the zip with AES-256 (the WinZip AES format),
+so the zip can't be read without the password. 7-Zip and WinRAR open it with the same password too.
+
+- File and folder names inside the zip stay readable, as in any password-protected zip. So does the
+  `backup-manifest.json`, so the app can show what's in a backup before you type the password.
+- Use at least 8 characters, English letters, digits and symbols only. Zip tools encode other characters
+  differently, so 7-Zip would reject the right password. Longer is safer.
+- There is no way to recover a forgotten password.
+
+Restoring an encrypted backup asks for the password and checks it before writing anything.
+Older versions of this app refuse encrypted backups with "made by a newer version".
 
 Moving to a new Windows:
 
@@ -90,4 +104,5 @@ sandbox. Add `-- --fixture` to use a generated two-account tree instead (this is
 
 `dotnet run --project tests/SwitcherCore.Smoke -- --real-backup <folder>` backs up this PC's real data,
 restores it into a sandbox under `<folder>`, and checks every file byte for byte. It never writes to the
-real folders.
+real folders. Add `--password <pw>` to check an encrypted backup, and `--keep` to leave the zip in
+`<folder>` (for example to test it with `7z t -p<pw>`).

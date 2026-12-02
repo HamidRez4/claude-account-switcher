@@ -98,6 +98,41 @@
                 </StackPanel>
             </DockPanel>
 
+            <!-- Password: sits right above the button row -->
+            <Border DockPanel.Dock="Bottom" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}"
+                    BorderThickness="1" CornerRadius="10" Padding="14,11" Margin="0,4,0,0">
+                <StackPanel>
+                    <CheckBox x:Name="UsePassword" Checked="OnUsePassword" Unchecked="OnUsePassword">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="Protect with a password" FontWeight="SemiBold" FontSize="13.5" />
+                            <Border Style="{StaticResource Chip}" Margin="8,0,0,0" Background="{StaticResource GreenSoftBrush}">
+                                <TextBlock Text="AES-256" Style="{StaticResource ChipText}" Foreground="{StaticResource GreenBrush}" />
+                            </Border>
+                        </StackPanel>
+                    </CheckBox>
+                    <TextBlock Margin="26,3,0,0" Foreground="{StaticResource MutedBrush}" FontSize="12" TextWrapping="Wrap"
+                               Text="Encrypts every file in the zip. Restoring asks for the password, and 7-Zip or WinRAR open it with the same password. File and folder names stay readable." />
+                    <Grid x:Name="PasswordFields" Margin="26,10,0,0" Visibility="Collapsed">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="12" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <TextBlock Text="PASSWORD" Style="{StaticResource SectionLabel}" Margin="2,0,0,5" />
+                            <PasswordBox x:Name="Password1" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="TYPE IT AGAIN" Style="{StaticResource SectionLabel}" Margin="2,0,0,5" />
+                            <PasswordBox x:Name="Password2" />
+                        </StackPanel>
+                    </Grid>
+                    <TextBlock x:Name="PasswordNote" Margin="26,8,0,0" Foreground="{StaticResource AmberBrush}" FontSize="11.5"
+                               TextWrapping="Wrap" Visibility="Collapsed"
+                               Text="At least 8 characters, English letters, digits and symbols only; longer is safer. Nobody can open the backup if you forget it." />
+                </StackPanel>
+            </Border>
+
             <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <ItemsControl x:Name="CreateItems" ItemTemplate="{StaticResource ItemCard}" />
             </ScrollViewer>
@@ -129,6 +164,10 @@
                     <TextBlock x:Name="ManifestDetail" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,3,0,0" TextWrapping="Wrap" />
                     <TextBlock x:Name="ManifestWarning" Foreground="{StaticResource AmberBrush}" FontSize="12" Margin="0,6,0,0"
                                TextWrapping="Wrap" Visibility="Collapsed" />
+                    <StackPanel x:Name="RestorePasswordRow" Margin="0,12,0,0" Visibility="Collapsed">
+                        <TextBlock Text="THIS BACKUP HAS A PASSWORD" Style="{StaticResource SectionLabel}" Margin="2,0,0,5" />
+                        <PasswordBox x:Name="RestorePassword" Width="330" HorizontalAlignment="Left" />
+                    </StackPanel>
                 </StackPanel>
             </Border>
 

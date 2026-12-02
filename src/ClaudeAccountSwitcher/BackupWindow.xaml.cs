@@ -93,6 +93,30 @@ public partial class BackupWindow : Window
                          : "⚠ Claude Code is running";
     }
 
+    void OnUsePassword(object sender, RoutedEventArgs e)
+    {
+        bool on = UsePassword.IsChecked == true;
+        PasswordFields.Visibility = PasswordNote.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        if (on) Password1.Focus();
+    }
+
+    /// <summary>The password to encrypt with (null when off); shows what's wrong and returns false if it can't be used.</summary>
+    bool TryGetCreatePassword(out string? password)
+    {
+        password = null;
+        if (UsePassword.IsChecked != true) return true;
+        var pw = Password1.Password;
+        var problem = BackupService.PasswordProblem(pw) ?? (pw != Password2.Password ? "The two passwords are different." : null);
+        if (problem != null)
+        {
+            Dialog.Show(this, "Check the password", problem, DialogKind.Warning);
+            Password1.Focus();
+            return false;
+        }
+        password = pw;
+        return true;
+    }
+
     void OnTab(object sender, RoutedEventArgs e)
     {
         if (CreatePanel == null) return;
@@ -158,10 +182,12 @@ public partial class BackupWindow : Window
         if (_scanTask != null) await _scanTask;
         var scans = _createItems.Where(v => v.IsChecked && v.Scan != null && v.Scan.Files.Count > 0).Select(v => v.Scan!).ToList();
         if (scans.Count == 0) return;
+        if (!TryGetCreatePassword(out var password)) return;
 
-        if (_createItems.Any(v => v.IsChecked && v.Sensitive) &&
+        // With a password the tokens are encrypted along with everything else, so the warning is only for plain zips.
+        if (password == null && _createItems.Any(v => v.IsChecked && v.Sensitive) &&
             Dialog.Show(this, "Include sign-in tokens?",
-                "The backup will contain your Claude Code login token and Desktop device keys. Anyone who gets the zip can use your account.\n\nOnly keep it somewhere private.",
+                "The backup will contain your Claude Code login token and Desktop device keys. Anyone who gets the zip can use your account.\n\nOnly keep it somewhere private, or turn on “Protect with a password” to encrypt it.",
                 DialogKind.Warning, buttons: new[] { "Include them", "Cancel" }) != 0)
             return;
 
@@ -202,9 +228,15 @@ public partial class BackupWindow : Window
         try
         {
             var ct = _cts.Token;
-            var res = await Task.Run(() => BackupService.Create(zipPath, scans, AppInfo.Version, progress, ct));
+            var res = await Task.Run(() => BackupService.Create(zipPath, scans, AppInfo.Version, progress, ct, password));
             HideOverlay();
             var msg = $"{res.Files:N0} files ({BackupService.FormatBytes(res.Bytes)}) saved as a {BackupService.FormatBytes(res.ZipBytes)} zip:\n{res.ZipPath}";
+            if (password != null)
+            {
+                msg += "\n\nEncrypted with AES-256. Keep the password somewhere safe: without it nobody can open this backup.";
+                Password1.Clear();
+                Password2.Clear();
+            }
             if (res.Skipped.Count > 0)
                 msg += $"\n\n{res.Skipped.Count} file(s) could not be read (usually files Claude keeps locked while running):\n" +
                        string.Join("\n", res.Skipped.Take(5));
@@ -261,7 +293,11 @@ public partial class BackupWindow : Window
         ManifestTitle.Text = $"Backup from {mf.CreatedAt.LocalDateTime:yyyy-MM-dd  HH:mm}";
         ManifestDetail.Text = $"PC {mf.Machine}  ·  user {mf.UserName}  ·  {mf.Items.Sum(i => i.Files):N0} files, " +
                               $"{BackupService.FormatBytes(mf.Items.Sum(i => i.Bytes))}" +
-                              (string.IsNullOrEmpty(mf.AppVersion) ? "" : $"  ·  made with v{mf.AppVersion}");
+                              (string.IsNullOrEmpty(mf.AppVersion) ? "" : $"  ·  made with v{mf.AppVersion}") +
+                              (mf.Encrypted ? "  ·  encrypted (AES-256)" : "");
+        RestorePassword.Clear();
+        RestorePasswordRow.Visibility = mf.Encrypted ? Visibility.Visible : Visibility.Collapsed;
+        if (mf.Encrypted) RestorePassword.Focus();
 
         var here = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (!string.IsNullOrEmpty(mf.UserProfile) && !string.Equals(mf.UserProfile, here, StringComparison.OrdinalIgnoreCase))
@@ -296,6 +332,38 @@ public partial class BackupWindow : Window
         var ids = _restoreItems.Where(v => v.IsChecked).Select(v => v.Id).ToHashSet();
         if (ids.Count == 0) return;
         var mode = RestoreMode.SelectedIndex == 1 ? SwitcherCore.RestoreMode.OnlyMissing : SwitcherCore.RestoreMode.BackupWins;
+        var zip = _restoreZip;
+
+        // Check the password before anything else, so a typo is caught while nothing has been touched.
+        string? password = null;
+        if (_manifest.Encrypted)
+        {
+            password = RestorePassword.Password;
+            if (password.Length == 0)
+            {
+                Dialog.Show(this, "Password needed", "This backup is password-protected. Type its password first.", DialogKind.Warning);
+                RestorePassword.Focus();
+                return;
+            }
+            bool opens;
+            try
+            {
+                var pw = password;
+                opens = await Task.Run(() => BackupService.CheckPassword(zip, pw));
+            }
+            catch (Exception ex)
+            {
+                Dialog.Show(this, "Can't open this backup", ex.Message, DialogKind.Error);
+                return;
+            }
+            if (!opens)
+            {
+                Dialog.Show(this, "Wrong password", "That password doesn't open this backup.", DialogKind.Error);
+                RestorePassword.Focus();
+                RestorePassword.SelectAll();
+                return;
+            }
+        }
 
         bool desktop = ClaudeProcesses.DesktopRunning(), cli = ClaudeProcesses.CliRunning();
         if (desktop || cli)
@@ -319,12 +387,11 @@ public partial class BackupWindow : Window
         _cts = new CancellationTokenSource();
         ShowOverlay("Restoring…");
         var progress = new Progress<BackupProgress>(ReportProgress);
-        var zip = _restoreZip;
         try
         {
             var ct = _cts.Token;
             var safetyRoot = Path.Combine(AppSettings.AppDataDir, "restore-safety");
-            var res = await Task.Run(() => BackupService.Restore(zip, ids, mode, safetyRoot, progress, ct));
+            var res = await Task.Run(() => BackupService.Restore(zip, ids, mode, safetyRoot, progress, ct, null, password));
             HideOverlay();
             Restored = res.Written + res.Replaced > 0;
 

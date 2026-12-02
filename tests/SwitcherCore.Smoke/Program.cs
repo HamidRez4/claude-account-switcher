@@ -3,10 +3,15 @@
 //   2) Copies that folder to a temp dir and runs copy/move transfers there, checking the results.
 // With --fixture (or when there is no real folder, e.g. on CI) it builds a fake two-account tree instead.
 // Usage: dotnet run --project tests/SwitcherCore.Smoke [-- [--fixture] [<workDir>]]
-//        dotnet run --project tests/SwitcherCore.Smoke -- --real-backup <workDir>   (full real-data round trip, see RealBackupCheck.cs)
+//        dotnet run --project tests/SwitcherCore.Smoke -- --real-backup <workDir> [--password <pw>] [--keep]
+//        (full real-data round trip, see RealBackupCheck.cs)
 using SwitcherCore;
 
-if (args.Length >= 2 && args[0] == "--real-backup") return RealBackupCheck.Run(args[1]);
+if (args.Length >= 2 && args[0] == "--real-backup")
+{
+    var pwAt = Array.IndexOf(args, "--password");
+    return RealBackupCheck.Run(args[1], pwAt >= 0 && pwAt + 1 < args.Length ? args[pwAt + 1] : null, args.Contains("--keep"));
+}
 
 int failures = 0;
 void Check(bool ok, string what)
@@ -220,6 +225,80 @@ Console.WriteLine("\n== Backup / restore");
     var cancelled = Path.Combine(bw, "out", "cancelled.zip");
     try { BackupService.Create(cancelled, scans, "test", null, cts.Token); Check(false, "cancel throws"); }
     catch (OperationCanceledException) { Check(!File.Exists(cancelled) && !File.Exists(cancelled + ".partial"), "cancelled backup leaves no file"); }
+
+    // ---- password-protected backup ----
+    Console.WriteLine("\n== Encrypted backup");
+    using (var z = System.IO.Compression.ZipFile.OpenRead(zip))
+    using (var r = new StreamReader(z.GetEntry(BackupService.ManifestName)!.Open()))
+        Check(man.Format == 1 && !man.Encrypted && !r.ReadToEnd().Contains("Encrypted"), "plain backup keeps manifest format 1");
+
+    Check(BackupService.PasswordProblem("short1!") != null, "password under 8 characters refused");
+    Check(BackupService.PasswordProblem("رمز-عبور-طولانی") != null, "non-English password refused");
+    Check(BackupService.PasswordProblem("Correct horse 9!") == null, "English password with spaces and symbols accepted");
+    var weak = Path.Combine(bw, "out", "weak.zip");
+    try { BackupService.Create(weak, scans, "test", null, default, "short"); Check(false, "weak password throws"); }
+    catch (ArgumentException) { Check(!File.Exists(weak), "weak password refused before writing"); }
+
+    const string pw = "Smoke-Test pass 42";
+    var encZip = Path.Combine(bw, "out", "encrypted.zip");
+    var encRes = BackupService.Create(encZip, scans, "test", null, default, pw);
+    Check(encRes.Files == res.Files && encRes.Skipped.Count == 0, $"encrypted backup stored all {encRes.Files} files");
+    var encMan = BackupService.ReadManifest(encZip);
+    Check(encMan.Encrypted && encMan.Format == 2 && encMan.Items.Count == 3, "manifest readable without the password, marked encrypted");
+    List<ICSharpCode.SharpZipLib.Zip.ZipEntry> encEntries;
+    using (var sz = new ICSharpCode.SharpZipLib.Zip.ZipFile(encZip))
+        encEntries = sz.Cast<ICSharpCode.SharpZipLib.Zip.ZipEntry>().ToList();
+    Check(encEntries.Where(e => e.Name != BackupService.ManifestName).All(e => e.IsCrypted && e.AESKeySize == 256) &&
+          !encEntries.Single(e => e.Name == BackupService.ManifestName).IsCrypted, "every file is AES-256, the manifest is not");
+    Check(BackupService.CheckPassword(encZip, pw) && !BackupService.CheckPassword(encZip, "Wrong-password-1"), "CheckPassword tells right from wrong");
+    Check(BackupService.CheckPassword(zip, "anything at all"), "CheckPassword is true for a plain backup");
+
+    var encDest = Path.Combine(bw, "restored-enc");
+    var encSafety = Path.Combine(bw, "safety-enc");
+    string EncRootFor(ManifestItem i) => Path.Combine(encDest, i.Id);
+    foreach (var bad in new[] { null, "Wrong-password-1" })
+    {
+        var label = bad == null ? "missing" : "wrong";
+        try
+        {
+            BackupService.Restore(encZip, all, RestoreMode.BackupWins, encSafety, null, default, EncRootFor, bad);
+            Check(false, $"{label} password throws");
+        }
+        catch (BackupPasswordException)
+        {
+            Check(!Directory.Exists(encDest) && !Directory.Exists(encSafety), $"{label} password: nothing written");
+        }
+    }
+
+    var rr6 = BackupService.Restore(encZip, all, RestoreMode.BackupWins, encSafety, null, default, EncRootFor, pw);
+    Check(rr6.Written == encRes.Files && rr6.Errors.Count == 0, $"encrypted restore wrote {rr6.Written} files");
+    Check(scans.All(s => s.Files.All(f => File.ReadAllBytes(f.FullPath).AsSpan()
+                                         .SequenceEqual(File.ReadAllBytes(Path.Combine(encDest, s.Item.Id, f.Relative))))),
+          "encrypted restore matches the source byte for byte");
+    var rr7 = BackupService.Restore(encZip, all, RestoreMode.BackupWins, encSafety, null, default, EncRootFor, pw);
+    Check(rr7.Unchanged == encRes.Files, "second encrypted restore sees everything unchanged");
+
+    // A damaged encrypted file is reported, its target left alone, and no temp file stays behind.
+    var tampered = Path.Combine(bw, "out", "tampered.zip");
+    File.Copy(encZip, tampered);
+    var victim = encEntries.Where(e => e.IsCrypted && e.CompressedSize > 28).MaxBy(e => e.CompressedSize)!;
+    using (var fs = new FileStream(tampered, FileMode.Open, FileAccess.ReadWrite))
+    {
+        var head = new byte[30];
+        fs.Position = victim.Offset;
+        fs.ReadExactly(head);
+        long data = victim.Offset + 30 + BitConverter.ToUInt16(head, 26) + BitConverter.ToUInt16(head, 28);
+        fs.Position = data + 18 + (victim.CompressedSize - 28) / 2; // past salt + verifier, inside the encrypted data
+        int b = fs.ReadByte();
+        fs.Position--;
+        fs.WriteByte((byte)(b ^ 0x5A));
+    }
+    var tDest = Path.Combine(bw, "restored-tampered");
+    var rr8 = BackupService.Restore(tampered, all, RestoreMode.BackupWins, encSafety, null, default, i => Path.Combine(tDest, i.Id), pw);
+    var victimSlash = victim.Name.IndexOf('/');
+    var victimFile = Path.Combine(tDest, victim.Name[..victimSlash], victim.Name[(victimSlash + 1)..].Replace('/', '\\'));
+    Check(rr8.Errors.Count == 1 && rr8.Written == encRes.Files - 1 && !File.Exists(victimFile), "damaged encrypted file reported and not written");
+    Check(!Directory.EnumerateFiles(tDest, "*.cas-tmp", SearchOption.AllDirectories).Any(), "no temp file left after a damaged entry");
 }
 
 Console.WriteLine(failures == 0 ? "\nALL PASSED" : $"\n{failures} FAILED");

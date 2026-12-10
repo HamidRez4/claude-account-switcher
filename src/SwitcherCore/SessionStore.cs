@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 
 namespace SwitcherCore;
 
-/// <summary>Reads the <c>%APPDATA%\Claude\claude-code-sessions</c> tree.</summary>
+/// <summary>Reads the <c>claude-code-sessions</c> tree of Claude Desktop (see <see cref="ClaudePaths"/>).</summary>
 public static class SessionStore
 {
     public static readonly Regex UuidRegex =
@@ -12,8 +12,7 @@ public static class SessionStore
 
     public const string ArchiveIndexFile = "archived-sessions.idx";
 
-    public static string DefaultRoot =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Claude", "claude-code-sessions");
+    public static string DefaultRoot => Path.Combine(ClaudePaths.DesktopDir, "claude-code-sessions");
 
     public static List<Account> Load(string root)
     {

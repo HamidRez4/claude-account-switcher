@@ -301,6 +301,28 @@ Console.WriteLine("\n== Backup / restore");
     Check(!Directory.EnumerateFiles(tDest, "*.cas-tmp", SearchOption.AllDirectories).Any(), "no temp file left after a damaged entry");
 }
 
+// ---- where Claude Desktop keeps its data (classic install vs Store build) ----------------
+Console.WriteLine("\n== Desktop data folder");
+{
+    var la = Path.Combine(work, "fake-localappdata");
+    Directory.CreateDirectory(la);
+    Check(ClaudePaths.FindStoreDir(la) == null, "no Claude-Data: classic folder is used");
+
+    var store = Path.Combine(la, "Claude-Data", "claude_pzs8sxrjxfjjc");
+    Directory.CreateDirectory(store);
+    Directory.CreateDirectory(Path.Combine(la, "AnthropicClaude"));
+    Check(ClaudePaths.FindStoreDir(la) == null, "leftover Claude-Data with the classic app installed: classic folder is used");
+
+    Directory.CreateDirectory(Path.Combine(la, "Packages", "Claude_pzs8sxrjxfjjc"));
+    Check(string.Equals(ClaudePaths.FindStoreDir(la), store, StringComparison.OrdinalIgnoreCase), "Store package installed: Claude-Data folder is used");
+
+    var legacy = @"C:\Users\x\AppData\Roaming\Claude";
+    Check(ClaudePaths.MapDesktopPath(legacy + @"\claude-code-sessions", legacy, store) == Path.Combine(store, "claude-code-sessions"), "sessions path maps into the Store folder");
+    Check(ClaudePaths.MapDesktopPath(legacy, legacy, store) == store, "Desktop root maps to the Store folder");
+    Check(ClaudePaths.MapDesktopPath(legacy + "AccountSwitcher", legacy, store) == legacy + "AccountSwitcher", "ClaudeAccountSwitcher folder is not remapped");
+    Check(ClaudePaths.MapDesktopPath(legacy + @"\x", legacy, legacy) == legacy + @"\x", "classic install: nothing remapped");
+}
+
 Console.WriteLine(failures == 0 ? "\nALL PASSED" : $"\n{failures} FAILED");
 try { if (workArg == null) Directory.Delete(work, true); } catch { }
 return failures == 0 ? 0 : 1;

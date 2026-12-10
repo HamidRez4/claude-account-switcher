@@ -161,7 +161,7 @@ public static class BackupService
                 "VideoDecodeStats", "shared_proto_db", "DIPS", "DIPS-wal", "InterestGroups", "Local State",
                 "Preferences", "lockfile", "fcache", "Cookies", "Cookies-journal", "Trust Tokens", "Trust Tokens-journal",
                 "TransportSecurity", "Network Persistent State", "declarative_performance_observer.db",
-                "declarative_performance_observer.db-journal", "scratch-workspaces",
+                "declarative_performance_observer.db-journal", "scratch-workspaces", "downloads-under-way",
                 "Extension State", "Extension Rules", "Extension Scripts", "Local Extension Settings",
                 "Managed Extension Settings", "Sync Extension Settings", "Web Data", "Web Data-journal",
                 "History", "History-journal", "Visited Links", "Login Data", "Login Data-journal",
@@ -196,7 +196,13 @@ public static class BackupService
 
     public static BackupItem? FindItem(string id) => Items.FirstOrDefault(i => i.Id == id);
 
-    public static string Expand(string template) => template
+    /// <summary>
+    /// Fills in the placeholders. <c>{APPDATA}\Claude</c> is Claude Desktop's folder in every backup ever made,
+    /// so it goes to the folder the installed Desktop really reads (the Store build's <c>Claude-Data</c>).
+    /// </summary>
+    public static string Expand(string template) => ClaudePaths.MapDesktopPath(ExpandPlaceholders(template));
+
+    static string ExpandPlaceholders(string template) => template
         .Replace("{APPDATA}", Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData))
         .Replace("{USERPROFILE}", Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
 
@@ -230,7 +236,8 @@ public static class BackupService
         {
             foreach (var rel in item.OnlyFiles)
             {
-                var full = Path.Combine(root, rel);
+                // The secrets item names Desktop files as AppData\Roaming\Claude\…: read them where Desktop keeps them.
+                var full = ClaudePaths.MapDesktopPath(Path.Combine(root, rel));
                 if (File.Exists(full)) scan.Files.Add(new ScannedFile { Relative = rel, FullPath = full, Size = new FileInfo(full).Length });
             }
             return scan;
@@ -431,6 +438,10 @@ public static class BackupService
         long done = 0;
         int doneFiles = 0;
         var buffer = new byte[1 << 20];
+        // Work out the folders once: restoring config.json changes which Store folder looks newest.
+        var legacyDesktop = ClaudePaths.LegacyDesktopDir;
+        var desktop = ClaudePaths.DesktopDir;
+        var roots = new Dictionary<string, string>(StringComparer.Ordinal);
 
         foreach (var (item, entry, rel) in work)
         {
@@ -444,7 +455,9 @@ public static class BackupService
             string? tmp = null;
             try
             {
-                var root = Path.GetFullPath(rootOverride?.Invoke(item) ?? Expand(item.RootTemplate));
+                if (!roots.TryGetValue(item.Id, out var root))
+                    roots[item.Id] = root = Path.GetFullPath(rootOverride?.Invoke(item) ??
+                        ClaudePaths.MapDesktopPath(ExpandPlaceholders(item.RootTemplate), legacyDesktop, desktop));
                 var dest = Path.GetFullPath(Path.Combine(root, rel));
                 // Never write outside the item's folder (a crafted zip could try "..\..").
                 if (Path.IsPathRooted(rel) || !dest.StartsWith(root.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
@@ -452,6 +465,8 @@ public static class BackupService
                     result.Errors.Add($"{entry.Name}: path leaves the target folder, skipped.");
                     continue;
                 }
+                // Secrets name Desktop files as AppData\Roaming\Claude\…; the Store build keeps them elsewhere.
+                if (rootOverride == null) dest = ClaudePaths.MapDesktopPath(dest, legacyDesktop, desktop);
 
                 bool exists = File.Exists(dest);
                 if (exists)

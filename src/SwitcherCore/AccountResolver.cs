@@ -30,8 +30,7 @@ public static class AccountResolver
         public string? CliAccountUuid { get; set; }
     }
 
-    public static string ClaudeAppDataDir =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Claude");
+    public static string ClaudeAppDataDir => ClaudePaths.DesktopDir;
 
     static string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
@@ -219,9 +218,15 @@ public static class AccountResolver
     /// </summary>
     public static Dictionary<string, AccountIdentity> ScanAppStorage(IReadOnlyCollection<string> uuids, string? appDataDir = null)
     {
-        var baseDir = appDataDir ?? ClaudeAppDataDir;
-        var dirs = new[] { "IndexedDB", "Local Storage", "Session Storage", "WebStorage", "Partitions" }
-            .Select(d => Path.Combine(baseDir, d)).Where(Directory.Exists);
+        // Without an explicit folder, also read the classic install's storage: after a move to the Store
+        // build it still holds the profiles of accounts that signed in before.
+        var baseDirs = appDataDir != null
+            ? new[] { appDataDir }
+            : new[] { ClaudeAppDataDir, ClaudePaths.LegacyDesktopDir }.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var dirs = baseDirs
+            .SelectMany(b => new[] { "IndexedDB", "Local Storage", "Session Storage", "WebStorage", "Partitions" }
+                .Select(d => Path.Combine(b, d)))
+            .Where(Directory.Exists);
 
         var votes = uuids.ToDictionary(u => u, _ => new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase),
                                        StringComparer.OrdinalIgnoreCase);

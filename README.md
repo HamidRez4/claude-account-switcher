@@ -3,9 +3,20 @@
 A small Windows app for moving Claude Code desktop sessions between accounts on the same PC.
 
 Claude Desktop keeps each account's sessions in
-`%APPDATA%\Claude\claude-code-sessions\<accountUuid>\<orgUuid>\local_<id>.json`.
+`<Desktop data folder>\claude-code-sessions\<accountUuid>\<orgUuid>\local_<id>.json`.
 This app lists those folders, shows which email each UUID belongs to, lists each account's latest
 sessions, and copies or moves the ones you pick to another account.
+
+The Desktop data folder depends on how Claude was installed:
+
+- Classic installer: `%APPDATA%\Claude`.
+- Store (MSIX) build: `%LOCALAPPDATA%\Claude-Data\claude_<id>`. This build no longer reads `%APPDATA%\Claude`.
+
+The app uses whichever one the installed Claude reads, for transfers, backups and restores.
+
+> **Restored with v0.0.3 and Claude shows no sessions?** v0.0.3 always restored to `%APPDATA%\Claude`.
+> Quit Claude, then run [`tools/Copy-SessionsToStoreClaude.ps1`](tools/Copy-SessionsToStoreClaude.ps1) to copy
+> those sessions into the Store build's folder (it only adds missing files), or restore again with a newer version.
 
 ## Download
 
@@ -59,10 +70,10 @@ If Claude Desktop is running, restart it to see the new sessions.
 
 | Item | What's in it |
 | --- | --- |
-| Claude Desktop sessions | `%APPDATA%\Claude\claude-code-sessions`: the session list of every account |
+| Claude Desktop sessions | `claude-code-sessions` in the Desktop data folder: the session list of every account |
 | Conversations & Claude Code data | `~/.claude`: full chat history (`projects`), file history for rewind, memory, `CLAUDE.md`, settings, skills, agents, plugins. Debug logs, telemetry and caches are left out |
 | Claude Code config | `~/.claude.json`: per-project settings, MCP servers, trusted folders |
-| Claude Desktop settings & extras | the rest of `%APPDATA%\Claude` (config, MCP config, worktree list, notes, presets, agent sessions). Caches, browser storage and app binaries are left out |
+| Claude Desktop settings & extras | the rest of the Desktop data folder (config, MCP config, worktree list, notes, presets, agent sessions). Caches, browser storage and app binaries are left out |
 | This app's settings | the emails and labels this app has learned |
 | Sign-in tokens (off by default) | `~/.claude/.credentials.json` and Desktop device keys. Anyone with the zip can use them, unless it has a password |
 

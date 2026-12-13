@@ -48,8 +48,8 @@ public static class AccountResolver
             if (acc != null && orgUuid != null) acc.KnownOrgUuid ??= orgUuid;
         }
 
-        // 2) Scan desktop web storage for accounts still missing an email.
-        var missing = accounts.Where(a => !found.TryGetValue(a.Uuid, out var f) || f.Email == null)
+        // 2) Scan desktop web storage for accounts still missing an email. Gateway accounts have none.
+        var missing = accounts.Where(a => !a.IsGateway && (!found.TryGetValue(a.Uuid, out var f) || f.Email == null))
                               .Select(a => a.Uuid).ToList();
         if (missing.Count > 0)
             foreach (var kv in ScanAppStorage(missing))
@@ -71,6 +71,15 @@ public static class AccountResolver
                          : null;
             acc.Identity = ident;
 
+            if (acc.IsGateway)
+            {
+                // No email behind a gateway: name it after the gateway config instead.
+                var (cfgName, address) = ClaudePaths.ReadGatewayLabel(acc.Profile!.DataDir);
+                ident.DisplayName ??= "Gateway" + (address != null ? " · " + address : "");
+                ident.OrganizationName ??= cfgName != null ? $"gateway config \"{cfgName}\"" : "inference gateway";
+                ident.Source ??= "gateway";
+            }
+
             if (auto?.Email != null)
             {
                 var keep = settings.Discovered.TryGetValue(acc.Uuid, out var prev) ? prev : new AccountIdentity();
@@ -81,7 +90,9 @@ public static class AccountResolver
                 settings.Discovered[acc.Uuid] = keep;
             }
 
-            acc.IsDesktopActive = acc.Uuid.Equals(active.DesktopAccountUuid, StringComparison.OrdinalIgnoreCase);
+            acc.IsDesktopActive = acc.IsGateway
+                ? acc.Uuid.Equals(ReadLastKnownAccount(acc.Profile!.DataDir), StringComparison.OrdinalIgnoreCase)
+                : acc.Uuid.Equals(active.DesktopAccountUuid, StringComparison.OrdinalIgnoreCase);
             acc.IsCliActive = acc.Uuid.Equals(active.CliAccountUuid, StringComparison.OrdinalIgnoreCase);
             if (acc.IsDesktopActive && active.DesktopOrgUuid != null) acc.KnownOrgUuid ??= active.DesktopOrgUuid;
         }
@@ -122,6 +133,17 @@ public static class AccountResolver
         }
         catch { }
         return info;
+    }
+
+    /// <summary>The account a Desktop profile last signed in with (<c>lastKnownAccountUuid</c> in its config.json).</summary>
+    static string? ReadLastKnownAccount(string dataDir)
+    {
+        try
+        {
+            var cfg = Path.Combine(dataDir, "config.json");
+            return File.Exists(cfg) && JsonNode.Parse(ReadShared(cfg)) is JsonObject o ? Str(o["lastKnownAccountUuid"]) : null;
+        }
+        catch { return null; }
     }
 
     static string? FindFirst(JsonNode? node, string key)

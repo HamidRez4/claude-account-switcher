@@ -87,15 +87,16 @@ public partial class MainWindow : Window
 
         StatusText.Text = "Reading sessions…";
         _root = string.IsNullOrWhiteSpace(_settings.SessionsRoot) ? SessionStore.DefaultRoot : _settings.SessionsRoot!;
-        RootText.Text = _root;
+        var overrideRoot = string.IsNullOrWhiteSpace(_settings.SessionsRoot) ? null : _settings.SessionsRoot;
+        var profiles = ClaudePaths.Profiles(overrideRoot);
+        RootText.Text = string.Join("   +   ", profiles.Select(p => p.IsGateway ? $"{p.DataDir} (gateway)" : _root));
 
         var settings = _settings;
-        var root = _root;
         try
         {
             _accounts = await Task.Run(() =>
             {
-                var list = SessionStore.Load(root);
+                var list = SessionStore.LoadAll(overrideRoot);
                 AccountResolver.Resolve(list, settings);
                 settings.Save();
                 return list;
@@ -432,6 +433,14 @@ public partial class MainWindow : Window
                   $"to      {_target.Account.Label}\n\n" + string.Join("\n", lines);
         if (mode == TransferMode.Move)
             msg += "\n\nAfter copying, they are removed from the source account.";
+        if (_source.Account.IsGateway != _target.Account.IsGateway)
+        {
+            var models = string.Join(", ", selected.Select(r => r.Info.Model).Where(m => m.Length > 0).Distinct().Take(3));
+            msg += "\n\n⚠ This crosses between normal Claude and the inference gateway. They are separate app profiles " +
+                   "and name models differently" + (models.Length > 0 ? $" (these sessions use {models})" : "") +
+                   ". If a session won't continue there, pick a model for it. Try Copy with one session first, " +
+                   "then restart the app on the other side.";
+        }
         if (mode == TransferMode.Move && _desktopRunning && _source.Account.IsDesktopActive)
             msg += "\n\n⚠ Claude Desktop is running on the source account and may write these sessions back. Quit it first for a clean move.";
         msg += "\n\nAnything replaced or removed is backed up first.";
@@ -444,11 +453,10 @@ public partial class MainWindow : Window
         var src = _source.Space;
         var dst = _target.Space;
         var infos = selected.Select(r => r.Info).ToList();
-        var root = _root;
         TransferResult result;
         try
         {
-            result = await Task.Run(() => TransferService.Transfer(src, dst, infos, mode, policy, AppSettings.BackupsDir, root));
+            result = await Task.Run(() => TransferService.Transfer(src, dst, infos, mode, policy, AppSettings.BackupsDir));
         }
         catch (Exception ex)
         {

@@ -14,6 +14,13 @@ The Desktop data folder depends on how Claude was installed:
 
 The app uses whichever one the installed Claude reads, for transfers, backups and restores.
 
+**Inference gateway.** When Claude Desktop is set up to use an inference gateway (third-party provider), it runs a
+separate profile with its own data folder, `%LOCALAPPDATA%\Claude-3p`, and its own account and session list.
+The app lists that account as **Gateway · &lt;address&gt;** next to your normal accounts, so you can copy or move
+sessions between them. Model names differ on the two sides (e.g. `claude-opus-5-5` vs
+`anthropic/claude-opus-5.5`): if a session won't continue after moving, pick a model in it. Try **Copy** with one
+session first. The full backup does not include the gateway profile yet.
+
 > **Restored with v0.0.3 and Claude shows no sessions?** v0.0.3 always restored to `%APPDATA%\Claude`.
 > Quit Claude, then run [`tools/Copy-SessionsToStoreClaude.ps1`](tools/Copy-SessionsToStoreClaude.ps1) to copy
 > those sessions into the Store build's folder (it only adds missing files), or restore again with a newer version.

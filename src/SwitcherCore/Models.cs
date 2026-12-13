@@ -59,6 +59,9 @@ public sealed class AccountIdentity
 public sealed class Account
 {
     public required string Uuid { get; init; }
+    /// <summary>The Desktop profile (normal Claude or an inference gateway) this account's sessions live in.</summary>
+    public DesktopProfile? Profile { get; set; }
+    public bool IsGateway => Profile?.IsGateway == true;
     public List<AccountSpace> Spaces { get; } = new();
     public AccountIdentity Identity { get; set; } = new();
     public bool IsDesktopActive { get; set; }

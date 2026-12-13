@@ -14,6 +14,24 @@ public static class SessionStore
 
     public static string DefaultRoot => Path.Combine(ClaudePaths.DesktopDir, "claude-code-sessions");
 
+    /// <summary>Accounts of every Desktop profile (normal Claude, then inference gateways), each tagged with its profile.</summary>
+    public static List<Account> LoadAll(string? sessionsRootOverride = null)
+    {
+        var all = new List<Account>();
+        foreach (var profile in ClaudePaths.Profiles(sessionsRootOverride))
+        {
+            var root = profile.Id == "main" && !string.IsNullOrWhiteSpace(sessionsRootOverride)
+                ? sessionsRootOverride!
+                : profile.SessionsRoot;
+            foreach (var a in Load(root))
+            {
+                a.Profile = profile;
+                all.Add(a);
+            }
+        }
+        return all;
+    }
+
     public static List<Account> Load(string root)
     {
         var accounts = new List<Account>();

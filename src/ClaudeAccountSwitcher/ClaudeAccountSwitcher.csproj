@@ -9,7 +9,7 @@
     <AssemblyName>ClaudeAccountSwitcher</AssemblyName>
     <RootNamespace>ClaudeAccountSwitcher</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>0.0.4</Version>
+    <Version>0.0.5</Version>
     <Product>Claude Account Switcher</Product>
   </PropertyGroup>
 

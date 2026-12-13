@@ -58,6 +58,16 @@ foreach (var a in accounts)
 }
 Check(accounts.Count >= 2, "found at least two accounts");
 if (!useFixture) Check(accounts.All(a => a.Identity.Email != null), "every account has an email");
+if (!useFixture)
+{
+    // Every Desktop profile, gateway included (read only).
+    var everyProfile = SessionStore.LoadAll();
+    AccountResolver.Resolve(everyProfile, AppSettings.Load());
+    foreach (var a in everyProfile.Where(a => a.IsGateway))
+        Console.WriteLine($"  gateway {a.Uuid}  label={a.Identity.DisplayName}  {a.Identity.OrganizationName}  sessions={a.SessionCount}  data={a.Profile!.DataDir}");
+    Check(everyProfile.Where(a => !a.IsGateway).All(a => a.Identity.Email != null), "every non-gateway account in every profile has an email");
+    Check(everyProfile.Where(a => a.IsGateway).All(a => a.Identity.DisplayName != null), "every gateway account has a label");
+}
 if (accounts.Count < 2) return 1;
 
 // ---- transfer tests on a copy -------------------------------------------------------------
@@ -77,7 +87,7 @@ var missing = A.Sessions.FirstOrDefault(s => B.Find(s.Id) == null);
 if (missing != null)
 {
     File.WriteAllText(Path.Combine(B.DirectoryPath, "deleted_" + missing.Id), "1793729006063");
-    var r = TransferService.Transfer(A, B, new[] { missing }, TransferMode.Copy, ConflictPolicy.OverwriteIfNewer, backups, root);
+    var r = TransferService.Transfer(A, B, new[] { missing }, TransferMode.Copy, ConflictPolicy.OverwriteIfNewer, backups);
     var b2 = SessionStore.LoadSpace(B.AccountUuid, B.OrgUuid, B.DirectoryPath);
     Check(r.Created == 1 && r.Errors.Count == 0, $"copy new session '{missing.Title}' → created");
     Check(b2.Find(missing.Id) != null, "target now lists it");
@@ -95,7 +105,7 @@ A = acc.First(a => a.Uuid == A.AccountUuid).Spaces.First(s => s.OrgUuid == A.Org
 B = acc.First(a => a.Uuid == B.AccountUuid).Spaces.First(s => s.OrgUuid == B.OrgUuid);
 var shared = A.Sessions.First(s => B.Find(s.Id) != null);
 Check(TransferService.Compare(shared, B) is TargetState.Same or TargetState.SourceNewer or TargetState.TargetNewer, "compare detects existing copy");
-var r2 = TransferService.Transfer(A, B, new[] { shared }, TransferMode.Copy, ConflictPolicy.Skip, backups, root);
+var r2 = TransferService.Transfer(A, B, new[] { shared }, TransferMode.Copy, ConflictPolicy.Skip, backups);
 Check(r2.Skipped == 1 && r2.Transferred == 0, "Skip policy skips existing");
 
 // 3) Make the target copy older, then OverwriteIfNewer should replace it and back it up.
@@ -105,7 +115,7 @@ var older = System.Text.RegularExpressions.Regex.Replace(json, "\"lastActivityAt
 File.WriteAllText(bFile, older);
 B = SessionStore.LoadSpace(B.AccountUuid, B.OrgUuid, B.DirectoryPath);
 Check(TransferService.Compare(shared, B) == TargetState.SourceNewer, "older target copy detected as SourceNewer");
-var r3 = TransferService.Transfer(A, B, new[] { shared }, TransferMode.Copy, ConflictPolicy.OverwriteIfNewer, backups, root);
+var r3 = TransferService.Transfer(A, B, new[] { shared }, TransferMode.Copy, ConflictPolicy.OverwriteIfNewer, backups);
 Check(r3.Overwritten == 1, "OverwriteIfNewer replaced the older copy");
 Check(r3.BackupPath != null && Directory.EnumerateFiles(r3.BackupPath, shared.FileName, SearchOption.AllDirectories)
           .Any(f => File.ReadAllText(f).Contains("\"lastActivityAt\":1000")), "replaced copy is in the backup");
@@ -117,7 +127,7 @@ B = acc.First(a => a.Uuid == B.AccountUuid).Spaces.First(s => s.OrgUuid == B.Org
 var toMove = B.Sessions.FirstOrDefault(s => A.Find(s.Id) == null && s.IsArchived)
              ?? B.Sessions.FirstOrDefault(s => A.Find(s.Id) == null)
              ?? B.Sessions.First();
-var r4 = TransferService.Transfer(B, A, new[] { toMove }, TransferMode.Move, ConflictPolicy.OverwriteIfNewer, backups, root);
+var r4 = TransferService.Transfer(B, A, new[] { toMove }, TransferMode.Move, ConflictPolicy.OverwriteIfNewer, backups);
 var a4 = SessionStore.LoadSpace(A.AccountUuid, A.OrgUuid, A.DirectoryPath);
 var b4 = SessionStore.LoadSpace(B.AccountUuid, B.OrgUuid, B.DirectoryPath);
 Check(r4.Errors.Count == 0, "move had no errors " + string.Join("; ", r4.Errors));
@@ -132,7 +142,7 @@ if (toMove.IsArchived)
 Check(r4.BackupPath != null && Directory.EnumerateFiles(r4.BackupPath, toMove.FileName, SearchOption.AllDirectories).Any(), "moved source backed up");
 
 // 5) Same folder is refused.
-var r5 = TransferService.Transfer(A, A, A.Sessions.Take(1), TransferMode.Move, ConflictPolicy.AlwaysOverwrite, backups, root);
+var r5 = TransferService.Transfer(A, A, A.Sessions.Take(1), TransferMode.Move, ConflictPolicy.AlwaysOverwrite, backups);
 Check(r5.Errors.Count == 1 && r5.Transferred == 0, "same source and target refused");
 
 // 6) Real tree untouched.
@@ -321,6 +331,57 @@ Console.WriteLine("\n== Desktop data folder");
     Check(ClaudePaths.MapDesktopPath(legacy, legacy, store) == store, "Desktop root maps to the Store folder");
     Check(ClaudePaths.MapDesktopPath(legacy + "AccountSwitcher", legacy, store) == legacy + "AccountSwitcher", "ClaudeAccountSwitcher folder is not remapped");
     Check(ClaudePaths.MapDesktopPath(legacy + @"\x", legacy, legacy) == legacy + @"\x", "classic install: nothing remapped");
+}
+
+// ---- inference-gateway profile (Claude-3p) ------------------------------------------------
+Console.WriteLine("\n== Gateway profile");
+{
+    var gw = Path.Combine(work, "gateway-test");
+    var la = Path.Combine(gw, "Local");
+    var ra = Path.Combine(gw, "Roaming");
+    Directory.CreateDirectory(la);
+    Directory.CreateDirectory(ra);
+    Check(!ClaudePaths.FindGatewayDirs(la, ra).Any(), "no Claude-3p: no gateway profile");
+    Directory.CreateDirectory(Path.Combine(la, "Claude-3p"));
+    Check(!ClaudePaths.FindGatewayDirs(la, ra).Any(), "Claude-3p without sessions folder is ignored");
+
+    var gwData = Path.Combine(la, "Claude-3p");
+    const string gwAcc = "d3e976e3-0000-4000-8000-000000000001", gwOrg = "00000000-0000-4000-8000-000000000001";
+    var gwSpaceDir = Path.Combine(gwData, "claude-code-sessions", gwAcc, gwOrg);
+    Directory.CreateDirectory(gwSpaceDir);
+    Check(ClaudePaths.FindGatewayDirs(la, ra).SequenceEqual(new[] { gwData }), "Claude-3p with sessions is found");
+
+    var lib = Path.Combine(gwData, "configLibrary");
+    Directory.CreateDirectory(lib);
+    File.WriteAllText(Path.Combine(lib, "_meta.json"), "{\"appliedId\":\"abc\",\"entries\":[{\"id\":\"abc\",\"name\":\"Default\"}]}");
+    File.WriteAllText(Path.Combine(lib, "abc.json"),
+        "{\"inferenceGatewayBaseUrl\":\"http://localhost:3000/\",\"inferenceGatewayApiKey\":\"SECRET-KEY-123\",\"inferenceProvider\":\"gateway\"}");
+    var (cfgName, address) = ClaudePaths.ReadGatewayLabel(gwData);
+    Check(cfgName == "Default" && address == "localhost:3000", $"gateway label read ({cfgName}, {address})");
+    Check(!$"{cfgName}{address}".Contains("SECRET"), "gateway API key is not read into the label");
+    File.WriteAllText(Path.Combine(lib, "_meta.json"), "{\"appliedId\":\"..\\\\..\\\\x\"}");
+    Check(ClaudePaths.ReadGatewayLabel(gwData) == (null, null), "a path in appliedId is refused");
+
+    // Move a session from a normal account into the gateway account, where an older copy of it exists.
+    acc = Reload();
+    var mainSpace = acc.OrderByDescending(a => a.SessionCount).First().PrimarySpace!;
+    var session = mainSpace.Sessions.First();
+    var gwOld = File.ReadAllText(session.FilePath);
+    gwOld = System.Text.RegularExpressions.Regex.Replace(gwOld, "\"lastActivityAt\":\\d+", "\"lastActivityAt\":1000");
+    File.WriteAllText(Path.Combine(gwSpaceDir, session.FileName), gwOld);
+    var gwSpace = SessionStore.LoadSpace(gwAcc, gwOrg, gwSpaceDir);
+    Check(TransferService.Compare(session, gwSpace) == TargetState.SourceNewer, "gateway's older copy detected");
+
+    var srcBytes = File.ReadAllBytes(session.FilePath);
+    var rg = TransferService.Transfer(mainSpace, gwSpace, new[] { session }, TransferMode.Move, ConflictPolicy.OverwriteIfNewer, backups);
+    Check(rg.Errors.Count == 0 && rg.Overwritten == 1 && rg.RemovedFromSource == 1, "cross-profile move replaced the gateway copy and removed the source");
+    Check(File.ReadAllBytes(Path.Combine(gwSpaceDir, session.FileName)).SequenceEqual(srcBytes), "gateway now has the source bytes");
+    var backedUp = rg.BackupPath == null ? Array.Empty<string>()
+        : Directory.GetFiles(rg.BackupPath, session.FileName, SearchOption.AllDirectories);
+    Check(backedUp.Length == 2, $"both copies backed up, not one over the other ({backedUp.Length})");
+    Check(backedUp.Any(f => File.ReadAllText(f).Contains("\"lastActivityAt\":1000")) &&
+          backedUp.Any(f => File.ReadAllBytes(f).SequenceEqual(srcBytes)), "backup holds the old gateway copy and the moved source");
+    Check(backedUp.Any(f => f.Contains(Path.Combine("Claude-3p", "claude-code-sessions"))), "gateway copy is filed under Claude-3p");
 }
 
 Console.WriteLine(failures == 0 ? "\nALL PASSED" : $"\n{failures} FAILED");

@@ -217,6 +217,11 @@
                                                     ToolTip="~/.claude.json (Claude Code CLI) is signed in with this account">
                                                 <TextBlock Text="CLI" Style="{StaticResource ChipText}" Foreground="{StaticResource BlueBrush}" />
                                             </Border>
+                                            <Border Style="{StaticResource Chip}" Background="{StaticResource AmberSoftBrush}"
+                                                    Visibility="{Binding IsGateway, Converter={StaticResource BoolVis}}"
+                                                    ToolTip="Claude Desktop's inference-gateway profile (Claude-3p): a separate app profile with its own sessions">
+                                                <TextBlock Text="Gateway" Style="{StaticResource ChipText}" Foreground="{StaticResource AmberBrush}" />
+                                            </Border>
                                         </WrapPanel>
                                         <TextBlock Text="{Binding LastActive}" Foreground="{StaticResource FaintBrush}" FontSize="11" Margin="0,6,0,0" />
                                     </StackPanel>

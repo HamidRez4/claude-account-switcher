@@ -42,11 +42,12 @@ public static class TransferService
 
     /// <summary>
     /// Copies (or moves) session files from one account folder to another. Every file it is about to
-    /// replace or delete is first copied to a timestamped backup folder.
+    /// replace or delete is first copied to a timestamped backup folder. Source and target may be in
+    /// different Desktop profiles (normal Claude and an inference gateway).
     /// </summary>
     public static TransferResult Transfer(
         AccountSpace source, AccountSpace target, IEnumerable<SessionInfo> sessions,
-        TransferMode mode, ConflictPolicy policy, string backupsRoot, string sessionsRoot)
+        TransferMode mode, ConflictPolicy policy, string backupsRoot)
     {
         var result = new TransferResult();
         if (string.Equals(Path.GetFullPath(source.DirectoryPath), Path.GetFullPath(target.DirectoryPath),
@@ -66,9 +67,7 @@ public static class TransferService
         void Backup(string file)
         {
             if (!File.Exists(file)) return;
-            var rel = Path.GetRelativePath(sessionsRoot, file);
-            if (rel.StartsWith("..")) rel = Path.Combine("_outside", Path.GetFileName(file));
-            var dest = Path.Combine(backupDir, rel);
+            var dest = Path.Combine(backupDir, BackupRelativePath(file));
             if (File.Exists(dest)) return;
             Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
             using (var src = SessionStore.OpenShared(file))
@@ -205,6 +204,20 @@ public static class TransferService
         catch { }
 
         return result;
+    }
+
+    /// <summary>
+    /// Where a session-folder file goes inside a transfer backup: its path from the Desktop data folder's parent,
+    /// e.g. <c>Claude-3p\claude-code-sessions\&lt;account&gt;\&lt;org&gt;\local_x.json</c>. The data folder's name
+    /// keeps files of two profiles that share a name (the same session on both sides) apart.
+    /// </summary>
+    public static string BackupRelativePath(string file)
+    {
+        // file -> org folder -> account folder -> claude-code-sessions -> data folder -> its parent
+        var dataDir = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(file))));
+        var parent = dataDir != null ? Path.GetDirectoryName(dataDir) : null;
+        if (parent == null) return Path.Combine("_outside", Path.GetFileName(file));
+        return Path.GetRelativePath(parent, file);
     }
 
     static void WriteArchiveIndex(string dir, List<string> ids)

@@ -73,17 +73,19 @@ public sealed class AccountVm : Observable
     public string Uuid => Account.Uuid;
     public string ShortUuid => Account.ShortUuid;
     public bool HasEmail => Account.Identity.Email != null;
-    public string Title => Account.Identity.Email ?? "Unknown account";
+    public bool IsGateway => Account.IsGateway;
+    public string Title => Account.Identity.Email ?? (IsGateway ? Account.Identity.DisplayName : null) ?? "Unknown account";
 
     public string Subtitle
     {
         get
         {
             var parts = new List<string>();
-            if (!string.IsNullOrWhiteSpace(Account.Identity.DisplayName)) parts.Add(Account.Identity.DisplayName!);
+            if (!string.IsNullOrWhiteSpace(Account.Identity.DisplayName) && Account.Identity.DisplayName != Title)
+                parts.Add(Account.Identity.DisplayName!);
             if (!string.IsNullOrWhiteSpace(Account.Identity.OrganizationName) &&
                 Account.Identity.OrganizationName != Account.Identity.DisplayName) parts.Add(Account.Identity.OrganizationName!);
-            if (parts.Count == 0) parts.Add(HasEmail ? "" : "Click ✎ to set an email/label");
+            if (parts.Count == 0) parts.Add(HasEmail || IsGateway ? "" : "Click ✎ to set an email/label");
             return string.Join(" · ", parts.Where(p => p.Length > 0));
         }
     }
@@ -103,8 +105,11 @@ public sealed class AccountVm : Observable
     public string LastActive => "active " + Fmt.Relative(Account.LastActivityAt);
     public bool IsDesktopActive => Account.IsDesktopActive;
     public bool IsCliActive => Account.IsCliActive;
-    public string SourceText => Account.Identity.Source is { } s ? "email from " + s : "email not found";
-    public string Tooltip => $"Account {Account.Uuid}\n{SourceText}\n{string.Join("\n", Account.Spaces.Select(sp => $"org {sp.OrgUuid}: {sp.Sessions.Count} sessions"))}";
+    public string SourceText => IsGateway && !HasEmail ? "inference gateway profile, no email"
+                              : Account.Identity.Source is { } s ? "email from " + s : "email not found";
+    public string Tooltip => $"Account {Account.Uuid}\n{SourceText}" +
+                             (Account.Profile is { } p ? $"\nData folder: {p.DataDir}" : "") +
+                             $"\n{string.Join("\n", Account.Spaces.Select(sp => $"org {sp.OrgUuid}: {sp.Sessions.Count} sessions"))}";
 }
 
 public sealed class SpaceOption
@@ -122,6 +127,7 @@ public sealed class SpaceOption
     public string Key => Space.AccountUuid + "/" + Space.OrgUuid;
     public string Title => Account.Label;
     public string Detail =>
+        (Account.IsGateway ? "gateway · " : "") +
         $"org {Space.OrgUuid[..8]} · {Space.Sessions.Count} sessions" + (IsPrimary ? "" : " · secondary org");
     public string OrgLabel =>
         $"Org {Space.OrgUuid[..8]}  ·  {Space.Sessions.Count} sessions" + (IsPrimary ? "  (main)" : "");
